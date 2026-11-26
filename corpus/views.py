@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 from django.core.paginator import Paginator
 from django.db.models import Count
 from django.shortcuts import get_object_or_404, render
@@ -5,7 +7,7 @@ from django.utils.html import escape
 from django.utils.safestring import mark_safe
 
 from .models import MathAnnotation, Text
-from .search import Params, run_search, search_options
+from .search import MAX_WORDS, Params, find_chain, run_search, search_options
 from .tagtree import build_tree
 
 PAGE_SIZE = 25
@@ -27,15 +29,26 @@ def highlight(content, offset, spans):
     return mark_safe("".join(out))
 
 
-def _build_results(page, kind):
+def _feat_rows(opts, feats):
+    return [dict(f, selected=feats.get(f["key"], "")) for f in opts["feats"]]
+
+
+def _build_results(p, page, kind):
     results = []
     for obj in page.object_list:
         if kind == "token":
+            chain = find_chain(p, obj)              # все слова найденной цепочки
             s = obj.sentence
-            note = f"{obj.lemma} · {obj.pos}" + (f" · {obj.morph_str}" if obj.morph_str else "")
-            html = highlight(s.content, s.begin, [(obj.begin, obj.end, f"{obj.lemma} · {obj.pos}")])
+            spans = [(t.begin, t.end, f"{t.lemma} · {t.pos}") for t in chain]
+            html = highlight(s.content, s.begin, spans)
+            if len(chain) == 1:
+                t = chain[0]
+                note = f"{t.lemma} · {t.pos}" + (f" · {t.morph_str}" if t.morph_str else "")
+            else:
+                note = " → ".join(f"{t.form} ({t.lemma} · {t.pos})" for t in chain)
             anns = MathAnnotation.objects.filter(
-                text_id=obj.text_id, begin__lte=obj.begin, end__gte=obj.end).select_related("tag")
+                text_id=obj.text_id, begin__lt=chain[-1].end,
+                end__gt=chain[0].begin).select_related("tag")
             math = [str(a.tag) + (f" = {a.name}" if a.name else "") for a in anns]
         else:
             s = obj.first_token.sentence if obj.first_token else None
@@ -49,19 +62,25 @@ def _build_results(page, kind):
 
 def search(request):
     p = Params(request.GET)
+    opts = search_options()
+    for i, b in enumerate(p.blocks, start=1):
+        b.i = i
+        b.feat_rows = _feat_rows(opts, b.feats)
+    # пустой блок-образец: из него JS делает новое слово по кнопке «+ Слово»
+    proto = SimpleNamespace(i="__i__", form="", lemma="", pos="", exact=True, feats={},
+                            dmin=1, dmax=1, feat_rows=_feat_rows(opts, {}))
+
     page, kind, results = None, None, []
     if p.submitted and p.active:
         qs, kind = run_search(p)
         page = Paginator(qs, PAGE_SIZE).get_page(request.GET.get("page"))
-        results = _build_results(page, kind)
+        results = _build_results(p, page, kind)
 
-    opts = search_options()
-    feat_rows = [dict(f, selected=p.feats.get(f["key"], "")) for f in opts["feats"]]
     nodes = [n for n in build_tree() if n["total"] > 0]
     qs_params = request.GET.copy()
     qs_params.pop("page", None)
     return render(request, "corpus/search.html", dict(
-        p=p, opts=opts, feat_rows=feat_rows, nodes=nodes,
+        p=p, opts=opts, proto=proto, nodes=nodes, max_words=MAX_WORDS,
         page=page, kind=kind, results=results, qs=qs_params.urlencode()))
 
 

@@ -10,35 +10,24 @@
  .badge{display:inline-block;background:#eef3fb;border-radius:4px;padding:0 6px;margin-right:.3rem;font-size:.8rem}
  .pager{display:flex;gap:1rem;margin:1rem 0}
  details summary{cursor:pointer;color:#1a55b0;margin-top:.6rem}
+ .dist{margin:.2rem 0 .8rem;font-size:.9rem}
+ .btns{display:flex;gap:.6rem;margin-bottom:1rem}
 </style>
 <form method="get">
  <input type="hidden" name="go" value="1">
- <fieldset>
-  <legend>Слово</legend>
-  <div class="grid">
-   <label>Словоформа<input name="form" value="{{ p.form }}"></label>
-   <label>Лемма<input name="lemma" value="{{ p.lemma }}"></label>
-   <label>Часть речи
-    <select name="pos"><option value="">—</option>
-     {% for o in opts.pos %}<option value="{{ o.value }}" {% if o.value == p.pos %}selected{% endif %}>{{ o.label }}</option>{% endfor %}
-    </select></label>
-  </div>
-  <details {% if p.feats %}open{% endif %}>
-   <summary>Грамматические признаки</summary>
-   <div class="grid" style="margin-top:.6rem">
-    {% for f in feat_rows %}
-     <label>{{ f.label }}
-      <select name="f_{{ f.key }}"><option value="">—</option>
-       {% for v in f.values %}<option value="{{ v.value }}" {% if v.value == f.selected %}selected{% endif %}>{{ v.label }}</option>{% endfor %}
-      </select></label>
-    {% endfor %}
-   </div>
-  </details>
-  <p><label class="chk"><input type="checkbox" name="exact" {% if p.exact %}checked{% endif %}> Полное совпадение (если снять — «содержит»)</label></p>
-  <p class="meta">Несколько вариантов в словоформе и лемме разделяйте знаком | (например: плюс|сложить).</p>
- </fieldset>
+ <input type="hidden" name="n" id="n" value="{{ p.n }}">
 
- <p><label class="chk"><input type="checkbox" id="math" name="math" {% if p.math %}checked{% endif %}> <b>Учитывать математическую разметку</b> (без галочки поиск идёт только по слову)</label></p>
+ <div id="words">
+  {% for b in p.blocks %}{% include "corpus/_word_block.html" with b=b %}{% endfor %}
+ </div>
+ <template id="word-tpl">{% include "corpus/_word_block.html" with b=proto %}</template>
+ <div class="btns">
+  <button type="button" id="add-word">+ Слово</button>
+  <button type="button" id="del-word">− Убрать последнее слово</button>
+ </div>
+ <p class="meta">Слова ищутся в одном предложении, в указанном порядке. Несколько вариантов в словоформе и лемме разделяйте знаком | (например: плюс|сложить). Пустое слово означает «любое слово».</p>
+
+ <p><label class="chk"><input type="checkbox" id="math" name="math" {% if p.math %}checked{% endif %}> <b>Учитывать математическую разметку</b> (без галочки поиск идёт только по словам)</label></p>
  <fieldset id="math-fs">
   <legend>Математическая разметка</legend>
   <div class="grid">
@@ -48,6 +37,10 @@
     </select></label>
    <label>Значение (Name)<input name="mname" value="{{ p.mname }}"></label>
    <label>Фрагмент текста<input name="msurface" value="{{ p.msurface }}"></label>
+   <label id="mword-row" {% if p.n == 1 %}style="display:none"{% endif %}>Относится к слову
+    <select name="mword" id="mword">
+     {% for b in p.blocks %}<option value="{{ b.i }}" {% if forloop.counter0 == p.mword %}selected{% endif %}>Слово {{ b.i }}</option>{% endfor %}
+    </select></label>
   </div>
   <p><label class="chk"><input type="checkbox" name="sub" {% if p.sub %}checked{% endif %}> Включая подтеги</label>
      <label class="chk"><input type="checkbox" name="mexact" {% if p.mexact %}checked{% endif %}> Полное совпадение для значения и фрагмента</label></p>
@@ -56,7 +49,7 @@
 </form>
 
 {% if page is not None %}
- <p><b>Найдено: {{ page.paginator.count }}</b>{% if kind == "token" %} {% else %} (математические фрагменты){% endif %}</p>
+ <p><b>Найдено: {{ page.paginator.count }}</b>{% if kind == "token" %} (вхождения){% else %} (математические фрагменты){% endif %}</p>
  {% for r in results %}
   <div class="res">{{ r.html }}
    <div class="meta">
@@ -78,9 +71,44 @@
 
 <script>
 (function () {
+  // галочка «математика»
   var cb = document.getElementById('math'), fs = document.getElementById('math-fs');
-  function sync() { fs.disabled = !cb.checked; }
-  cb.addEventListener('change', sync);
+  function syncMath() { fs.disabled = !cb.checked; }
+  cb.addEventListener('change', syncMath);
+  syncMath();
+
+  // слова запроса: «+ Слово» / «− Убрать»
+  var MAX = {{ max_words }};
+  var words = document.getElementById('words');
+  var tpl = document.getElementById('word-tpl').innerHTML;
+  var nInput = document.getElementById('n');
+  var mword = document.getElementById('mword');
+  var mwordRow = document.getElementById('mword-row');
+  var add = document.getElementById('add-word'), del = document.getElementById('del-word');
+
+  function count() { return words.querySelectorAll('.word').length; }
+  function sync() {
+    var n = count(), cur = mword.value;
+    nInput.value = n;
+    add.disabled = n >= MAX;
+    del.disabled = n <= 1;
+    mwordRow.style.display = n > 1 ? '' : 'none';
+    mword.innerHTML = '';
+    for (var i = 1; i <= n; i++) {
+      var o = document.createElement('option');
+      o.value = i; o.textContent = 'Слово ' + i;
+      if (String(i) === cur) o.selected = true;
+      mword.appendChild(o);
+    }
+  }
+  add.addEventListener('click', function () {
+    words.insertAdjacentHTML('beforeend', tpl.replace(/__i__/g, count() + 1));
+    sync();
+  });
+  del.addEventListener('click', function () {
+    var w = words.querySelectorAll('.word');
+    if (w.length > 1) { w[w.length - 1].remove(); sync(); }
+  });
   sync();
 })();
 </script>

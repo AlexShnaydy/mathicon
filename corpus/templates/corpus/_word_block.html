@@ -1,0 +1,30 @@
+<fieldset class="word">
+ <legend>Слово {{ b.i }}</legend>
+ {% if b.i != 1 %}
+  <p class="dist">Расстояние до предыдущего слова: от
+   <input type="number" min="1" max="20" name="d{{ b.i }}_min" value="{{ b.dmin }}" style="width:4.5rem">
+   до
+   <input type="number" min="1" max="20" name="d{{ b.i }}_max" value="{{ b.dmax }}" style="width:4.5rem">
+   слов (1 — слова стоят рядом)</p>
+ {% endif %}
+ <div class="grid">
+  <label>Словоформа<input name="w{{ b.i }}_form" value="{{ b.form }}"></label>
+  <label>Лемма<input name="w{{ b.i }}_lemma" value="{{ b.lemma }}"></label>
+  <label>Часть речи
+   <select name="w{{ b.i }}_pos"><option value="">—</option>
+    {% for o in opts.pos %}<option value="{{ o.value }}" {% if o.value == b.pos %}selected{% endif %}>{{ o.label }}</option>{% endfor %}
+   </select></label>
+ </div>
+ <details {% if b.feats %}open{% endif %}>
+  <summary>Грамматические признаки</summary>
+  <div class="grid" style="margin-top:.6rem">
+   {% for f in b.feat_rows %}
+    <label>{{ f.label }}
+     <select name="w{{ b.i }}_f_{{ f.key }}"><option value="">—</option>
+      {% for v in f.values %}<option value="{{ v.value }}" {% if v.value == f.selected %}selected{% endif %}>{{ v.label }}</option>{% endfor %}
+     </select></label>
+   {% endfor %}
+  </div>
+ </details>
+ <p><label class="chk"><input type="checkbox" name="w{{ b.i }}_exact" {% if b.exact %}checked{% endif %}> Полное совпадение (если снять — «содержит»)</label></p>
+</fieldset>

@@ -1,20 +1,29 @@
 """Поиск по корпусу: разбор параметров формы и построение запросов к базе.
-Лексико-грамматические и математические условия можно комбинировать."""
+Лексико-грамматический поиск по цепочке слов + математические условия."""
 import re
 
 from django.core.cache import cache
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Exists, ExpressionWrapper, F, IntegerField, OuterRef, Q
 
 from .models import MathAnnotation, Tag, Token
 from .ud import FEATURE_ORDER, FEATURE_RU, pos_label, value_label
 
 OPTIONS_KEY = "mathicon_search_options"
 FEAT_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9]*$")   # защита: имя признака попадает в запрос
+MAX_WORDS = 5       # сколько слов можно задать в запросе
+MAX_DIST = 20       # максимальное расстояние между словами
 
 
 def lc(s):
     """Нижний регистр. Одна и та же функция при загрузке текстов и при поиске."""
     return (s or "").lower()
+
+
+def _int(value, default):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
 
 
 def _variants(raw):
@@ -31,21 +40,38 @@ def _text_q(field, raw, exact, lower=False):
     return q
 
 
+class Block:
+    """Одно слово запроса (блок «Слово N»)."""
+
+    def __init__(self, get, i, submitted):
+        pre = f"w{i}_"
+        self.form = get.get(pre + "form", "").strip()
+        self.lemma = get.get(pre + "lemma", "").strip()
+        self.pos = get.get(pre + "pos", "").strip()
+        self.exact = ((pre + "exact") in get) if submitted else True   # по умолчанию — полное
+        fpre = pre + "f_"
+        self.feats = {k[len(fpre):]: v for k, v in get.items()
+                      if k.startswith(fpre) and v and FEAT_KEY.match(k[len(fpre):])}
+        # расстояние до предыдущего слова (для слов 2, 3, ...): от dmin до dmax
+        self.dmin = min(max(_int(get.get(f"d{i}_min"), 1), 1), MAX_DIST)
+        self.dmax = min(max(_int(get.get(f"d{i}_max"), self.dmin), self.dmin), MAX_DIST)
+
+    @property
+    def has_cond(self):
+        return bool(self.form or self.lemma or self.pos or self.feats)
+
+
 class Params:
     """Параметры поиска из строки запроса (GET)."""
 
     def __init__(self, get):
         self.submitted = "go" in get
         s = self.submitted
-        # лексико-грамматическая часть
-        self.form = get.get("form", "").strip()
-        self.lemma = get.get("lemma", "").strip()
-        self.pos = get.get("pos", "").strip()
-        self.exact = ("exact" in get) if s else True          # по умолчанию — полное совпадение
-        self.feats = {k[2:]: v for k, v in get.items()
-                      if k.startswith("f_") and v and FEAT_KEY.match(k[2:])}
+        self.n = min(max(_int(get.get("n"), 1), 1), MAX_WORDS)
+        self.blocks = [Block(get, i, s) for i in range(1, self.n + 1)]
         # математическая часть (учитывается, только если стоит галочка math)
         self.math = "math" in get
+        self.mword = min(max(_int(get.get("mword"), 1), 1), self.n) - 1   # к какому слову (с 0)
         tag = get.get("tag", "")
         self.tag = int(tag) if tag.isdigit() else None
         self.sub = ("sub" in get) if (s and self.math) else True
@@ -55,19 +81,19 @@ class Params:
 
     @property
     def has_lex(self):
-        return bool(self.form or self.lemma or self.pos or self.feats)
+        return any(b.has_cond for b in self.blocks)
 
     @property
     def active(self):
         return self.has_lex or self.math
 
 
-def lex_filter(p):
-    q = (_text_q("form_lower", p.form, p.exact, lower=True)
-         & _text_q("lemma_lower", p.lemma, p.exact, lower=True))
-    if p.pos:
-        q &= Q(pos=p.pos)
-    for key, value in p.feats.items():
+def block_q(b):
+    q = (_text_q("form_lower", b.form, b.exact, lower=True)
+         & _text_q("lemma_lower", b.lemma, b.exact, lower=True))
+    if b.pos:
+        q &= Q(pos=b.pos)
+    for key, value in b.feats.items():
         q &= Q(**{f"morph__{key}": value})
     return q
 
@@ -83,21 +109,58 @@ def math_filter(p):
     return q
 
 
+def _block_qs(qs, p, k):
+    """Условия k-го слова (нумерация с 0), без связи со следующими словами."""
+    qs = qs.filter(block_q(p.blocks[k]))
+    if p.math and p.mword == k:       # слово должно лежать внутри подходящей аннотации
+        qs = qs.filter(Exists(MathAnnotation.objects.filter(
+            math_filter(p), text_id=OuterRef("text_id"),
+            begin__lte=OuterRef("begin"), end__gte=OuterRef("end"))))
+    return qs
+
+
+def _with_followers(qs, p, k):
+    """Слова уровня k, за которыми в том же предложении идёт остальная цепочка слов."""
+    qs = _block_qs(qs, p, k)
+    if k + 1 < len(p.blocks):
+        nxt_block = p.blocks[k + 1]
+        nxt = (Token.objects.filter(sentence_id=OuterRef("sentence_id"))
+               .annotate(gap=ExpressionWrapper(F("index") - OuterRef("index"),
+                                               output_field=IntegerField()))
+               .filter(gap__gte=nxt_block.dmin, gap__lte=nxt_block.dmax))
+        qs = qs.filter(Exists(_with_followers(nxt, p, k + 1)))
+    return qs
+
+
 def run_search(p):
     """Возвращает (queryset, kind).
-    Есть лексико-грамматические условия → результаты это слова (kind='token');
-      если включена математика, слово должно лежать внутри подходящей аннотации.
+    Есть лексико-грамматические условия → результаты это начала цепочек слов (kind='token').
     Только математика → результаты это аннотации (kind='annotation')."""
     if p.has_lex:
-        qs = Token.objects.filter(lex_filter(p)).select_related("text", "sentence")
-        if p.math:
-            qs = qs.filter(Exists(MathAnnotation.objects.filter(
-                math_filter(p), text_id=OuterRef("text_id"),
-                begin__lte=OuterRef("begin"), end__gte=OuterRef("end"))))
-        return qs.order_by("text_id", "index"), "token"
+        qs = _with_followers(Token.objects.all(), p, 0)
+        return qs.select_related("text", "sentence").order_by("text_id", "index"), "token"
     qs = (MathAnnotation.objects.filter(math_filter(p))
           .select_related("text", "tag", "first_token__sentence"))
     return qs.order_by("text_id", "begin"), "annotation"
+
+
+def find_chain(p, first):
+    """По найденному первому слову собирает всю цепочку (для подсветки в результатах)."""
+    def go(prev, k):
+        if k >= len(p.blocks):
+            return []
+        b = p.blocks[k]
+        cands = (Token.objects.filter(sentence_id=prev.sentence_id,
+                                      index__gte=prev.index + b.dmin,
+                                      index__lte=prev.index + b.dmax).order_by("index"))
+        for cand in _block_qs(cands, p, k):
+            rest = go(cand, k + 1)
+            if rest is not None:
+                return [cand] + rest
+        return None
+
+    rest = go(first, 1)
+    return [first] + (rest or [])
 
 
 def search_options():

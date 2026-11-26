@@ -15,10 +15,11 @@ FEATURE_RU = {
     "VerbForm": "Форма глагола", "Voice": "Залог", "Degree": "Степень сравнения",
     "Variant": "Вариант", "Polarity": "Полярность", "NumType": "Тип числительного",
     "Reflex": "Возвратность", "Foreign": "Иноязычное", "Abbr": "Сокращение",
+    "StyleVariant": "Краткая/полная форма",
 }
 
 FEATURE_ORDER = ["Case", "Number", "Gender", "Animacy", "Person", "Tense", "Aspect",
-                 "Mood", "VerbForm", "Voice", "Degree"]
+                 "Mood", "VerbForm", "Voice", "Degree", "StyleVariant"]
 
 VALUE_RU = {
     "Case": {"Nom": "именительный", "Gen": "родительный", "Dat": "дательный",
@@ -37,6 +38,7 @@ VALUE_RU = {
     "Degree": {"Pos": "положительная", "Cmp": "сравнительная", "Sup": "превосходная"},
     "Variant": {"Short": "краткая форма", "Long": "полная форма"},
     "Polarity": {"Neg": "отрицание"},
+    "StyleVariant": {"Short": "краткая форма"},
 }
 
 
